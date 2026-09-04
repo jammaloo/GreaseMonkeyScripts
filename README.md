@@ -8,8 +8,10 @@ Userscripts for my work at WorkTango. Install with a userscript manager such as
 
 ### GithubReviewHelper (`GithubReviewHelper.user.js`)
 
-Runs on KazooHR pull request review pages
-(`https://github.com/KazooHR/*/pull/*/changes`).
+Runs on KazooHR pull request pages (`https://github.com/KazooHR/*/pull/*`),
+activating itself on the "Files changed" diff (`/files` or `/changes`) —
+including when you reach it by clicking through GitHub's single-page
+navigation rather than loading it directly.
 
 - Adds a **Review Helper Settings** link in the bottom-right corner.
 - Clicking it opens a configuration panel with:

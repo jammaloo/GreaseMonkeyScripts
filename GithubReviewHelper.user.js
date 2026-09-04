@@ -1,11 +1,10 @@
 // ==UserScript==
 // @name         Github Review Helper
 // @namespace    https://github.com/KazooHR
-// @version      1.2.0
+// @version      1.3.0
 // @description  Automatically mark test and generated files as viewed on KazooHR pull request reviews.
 // @author       James Freeman
-// @match        https://github.com/KazooHR/*/pull/*/changes
-// @match        https://github.com/KazooHR/*/pull/*/files
+// @match        https://github.com/KazooHR/*/pull/*
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @run-at       document-idle
@@ -228,9 +227,73 @@
     }
 
     function startObserving() {
-        const observer = new MutationObserver(scheduleMark);
+        const observer = new MutationObserver(() => {
+            // Mutations are also our cheapest signal that an SPA navigation
+            // has happened, so re-check the URL before doing any marking.
+            handleUrlChange();
+            if (isDiffPage()) scheduleMark();
+        });
         observer.observe(document.body, { childList: true, subtree: true });
-        scheduleMark();
+    }
+
+    /* ------------------------------------------------------------------ *
+     * SPA navigation
+     * ------------------------------------------------------------------ *
+     * GitHub is a single-page app: moving between the Conversation, Commits
+     * and Files-changed tabs swaps the DOM and rewrites the URL without ever
+     * reloading the document, so the userscript only runs once — on whichever
+     * page happened to load first. We therefore match the whole pull-request
+     * URL and activate/deactivate ourselves as the URL changes.
+     */
+
+    // The diff lives at /pull/<n>/files or /pull/<n>/changes (optionally
+    // followed by a commit range, e.g. /files/abc123..def456).
+    function isDiffPage() {
+        return /\/pull\/\d+\/(files|changes)(\/|$)/.test(location.pathname);
+    }
+
+    // Identifies the pull request itself, e.g. "/KazooHR/pulse-web/pull/2808".
+    function currentPullRequest() {
+        const match = location.pathname.match(/^\/[^/]+\/[^/]+\/pull\/\d+/);
+        return match ? match[0] : null;
+    }
+
+    let lastUrl = null;
+    let lastPullRequest = null;
+
+    function syncToCurrentPage() {
+        const pr = currentPullRequest();
+        if (pr !== lastPullRequest) {
+            // Different PR (or none): the remembered paths no longer apply.
+            lastPullRequest = pr;
+            autoMarked.clear();
+        }
+
+        if (isDiffPage()) {
+            injectStyle();
+            buildLauncher();
+            scheduleMark();
+        } else {
+            closePanel();
+            removeLauncher();
+        }
+    }
+
+    function handleUrlChange() {
+        if (location.href === lastUrl) return;
+        lastUrl = location.href;
+        syncToCurrentPage();
+    }
+
+    function startWatchingUrl() {
+        // Back/forward, plus GitHub's own navigation events.
+        window.addEventListener('popstate', handleUrlChange);
+        window.addEventListener('turbo:load', handleUrlChange);
+        window.addEventListener('pjax:end', handleUrlChange);
+        // pushState navigations fire no event of their own, and the mutation
+        // observer can miss a swap that produces no body mutations, so poll
+        // as a cheap backstop.
+        setInterval(handleUrlChange, 400);
     }
 
     /* ------------------------------------------------------------------ *
@@ -345,6 +408,11 @@
         document.body.appendChild(launcher);
     }
 
+    function removeLauncher() {
+        const existing = document.getElementById('grh-launcher');
+        if (existing) existing.remove();
+    }
+
     function openPanel() {
         closePanel();
 
@@ -419,9 +487,9 @@
      * ------------------------------------------------------------------ */
 
     function init() {
-        injectStyle();
-        buildLauncher();
         startObserving();
+        startWatchingUrl();
+        handleUrlChange();
     }
 
     if (document.readyState === 'loading') {
