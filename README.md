@@ -22,6 +22,10 @@ S&I: send dedicated Courier templates for import outcomes (+259, -38)
 https://github.com/KazooHR/pulse-web/pull/2801
 ```
 
+This is the format to paste into the **#eng-pr-review-request** Slack channel
+when asking for a review — the line counts up front let reviewers judge how big
+a job they're picking up.
+
 The link is always the canonical PR URL, so it stays clean even when you copy
 from `/files` or `/commits`. If GitHub hasn't rendered the line counts yet, the
 title and link are still copied, without the `(+x, -y)` part.
