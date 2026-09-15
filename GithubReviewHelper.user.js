@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Github Review Helper
 // @namespace    https://github.com/KazooHR
-// @version      1.3.0
-// @description  Automatically mark test and generated files as viewed on KazooHR pull request reviews.
+// @version      1.4.0
+// @description  Automatically mark test and generated files as viewed on KazooHR pull request reviews, and copy a PR summary to the clipboard.
 // @author       James Freeman
 // @match        https://github.com/KazooHR/*/pull/*
 // @grant        GM_setValue
@@ -231,6 +231,9 @@
             // Mutations are also our cheapest signal that an SPA navigation
             // has happened, so re-check the URL before doing any marking.
             handleUrlChange();
+            // React re-renders the pull request header (for instance when
+            // moving between tabs), which throws our button away.
+            if (currentPullRequest()) scheduleCopyButton();
             if (isDiffPage()) scheduleMark();
         });
         observer.observe(document.body, { childList: true, subtree: true });
@@ -267,10 +270,20 @@
             // Different PR (or none): the remembered paths no longer apply.
             lastPullRequest = pr;
             autoMarked.clear();
+            removeCopyButton();
+        }
+
+        injectStyle();
+
+        // The copy button belongs on every tab of a pull request, not just
+        // the diff.
+        if (pr) {
+            ensureCopyButton();
+        } else {
+            removeCopyButton();
         }
 
         if (isDiffPage()) {
-            injectStyle();
             buildLauncher();
             scheduleMark();
         } else {
@@ -294,6 +307,218 @@
         // observer can miss a swap that produces no body mutations, so poll
         // as a cheap backstop.
         setInterval(handleUrlChange, 400);
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Copy PR summary button
+     * ------------------------------------------------------------------ *
+     * Puts a copy icon next to the pull request title. Clicking it copies
+     *
+     *     <title> (+<additions>, -<deletions>)
+     *     <pull request url>
+     *
+     * GitHub currently ships two pull request headers, and which one you get
+     * depends on both the tab and the UI rollout:
+     *  - the React header: `h1[data-component="PH_Title"]`, with the line
+     *    counts rendered next to the diff squares.
+     *  - the classic header: `h1.gh-header-title` wrapping a
+     *    `bdi.js-issue-title`, with the counts in `#diffstat`.
+     * Both put the title itself in a `.markdown-title` element.
+     */
+
+    const COPY_BUTTON_ID = 'grh-copy';
+
+    const COPY_ICON =
+        '<svg aria-hidden="true" height="16" width="16" viewBox="0 0 16 16" fill="currentColor">' +
+        '<path d="M0 6.75C0 5.784.784 5 1.75 5h1.5a.75.75 0 0 1 0 1.5h-1.5a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-1.5a.75.75 0 0 1 1.5 0v1.5A1.75 1.75 0 0 1 9.25 16h-7.5A1.75 1.75 0 0 1 0 14.25Z"></path>' +
+        '<path d="M5 1.75C5 .784 5.784 0 6.75 0h7.5C15.216 0 16 .784 16 1.75v7.5A1.75 1.75 0 0 1 14.25 11h-7.5A1.75 1.75 0 0 1 5 9.25Zm1.75-.25a.25.25 0 0 0-.25.25v7.5c0 .138.112.25.25.25h7.5a.25.25 0 0 0 .25-.25v-7.5a.25.25 0 0 0-.25-.25Z"></path>' +
+        '</svg>';
+
+    const CHECK_ICON =
+        '<svg aria-hidden="true" height="16" width="16" viewBox="0 0 16 16" fill="currentColor">' +
+        '<path d="M13.78 4.22a.75.75 0 0 1 0 1.06l-7.25 7.25a.75.75 0 0 1-1.06 0L2.22 9.28a.751.751 0 0 1 .018-1.042.751.751 0 0 1 1.042-.018L6 10.94l6.72-6.72a.75.75 0 0 1 1.06 0Z"></path>' +
+        '</svg>';
+
+    function findTitleHeading() {
+        return document.querySelector('h1[data-component="PH_Title"], h1.gh-header-title');
+    }
+
+    function getPullRequestTitle(heading) {
+        const titleEl = heading.querySelector('.markdown-title');
+        if (titleEl) return titleEl.textContent.trim().replace(/\s+/g, ' ');
+        // Fallback: the heading itself, minus the screen-reader text, our own
+        // button, and the trailing "#1234".
+        const clone = heading.cloneNode(true);
+        clone.querySelectorAll('.sr-only, svg, button').forEach((el) => el.remove());
+        return clone.textContent.replace(/#\d+\s*$/, '').trim().replace(/\s+/g, ' ');
+    }
+
+    // "+259" / "-38" / "−38" (the classic diffstat uses a real minus
+    // sign) -> "259" / "38". Returns null unless the sign matches, which keeps
+    // us from mistaking some other number on the page for a diff count.
+    function parseCount(text, sign) {
+        const match = (text || '').trim().match(/^([+−-])\s*([\d,]+)$/);
+        if (!match) return null;
+        if ((match[1] === '+') !== (sign === '+')) return null;
+        return match[2].replace(/,/g, '');
+    }
+
+    function formatChanges(additions, deletions) {
+        return `(+${additions}, -${deletions})`;
+    }
+
+    // The whole-PR diffstat, e.g. "(+259, -38)". Returns null when it isn't on
+    // the page — every "Files changed" row carries its own diffstat, so each
+    // lookup below is careful to find the pull request's total rather than one
+    // of those.
+    function getLineChanges() {
+        // Classic header: <span id="diffstat">+259 −38 ...</span>.
+        const diffstat = document.querySelector('#diffstat');
+        if (diffstat) {
+            const match = diffstat.textContent
+                .replace(/\s+/g, ' ')
+                .match(/\+\s*([\d,]+)\s*[−-]\s*([\d,]+)/);
+            if (match) {
+                return formatChanges(match[1].replace(/,/g, ''), match[2].replace(/,/g, ''));
+            }
+        }
+
+        // React header: a screen-reader summary beside the diff squares. The
+        // "Lines changed:" prefix is what distinguishes it from a per-file
+        // summary, which reads "12 changes: 8 additions & 4 deletions".
+        for (const el of document.querySelectorAll('.sr-only')) {
+            const match = (el.textContent || '')
+                .match(/Lines changed:\s*([\d,]+)\s+additions?\s*&\s*([\d,]+)\s+deletions?/i);
+            if (match) {
+                return formatChanges(match[1].replace(/,/g, ''), match[2].replace(/,/g, ''));
+            }
+        }
+
+        // Last resort: the two coloured counts themselves, which always sit
+        // next to each other. Confined to the page header, again to keep
+        // per-file counts out.
+        const heading = findTitleHeading();
+        const header = heading &&
+            (heading.closest('[class*="PageHeader"], .gh-header') || heading.parentElement);
+        if (!header) return null;
+
+        const added = header.querySelectorAll(
+            'span[class*="fgColor-success"], span[class*="color-fg-success"]'
+        );
+        for (const el of added) {
+            const additions = parseCount(el.textContent, '+');
+            if (!additions) continue;
+            const deletions = el.nextElementSibling &&
+                parseCount(el.nextElementSibling.textContent, '-');
+            if (deletions) return formatChanges(additions, deletions);
+        }
+
+        return null;
+    }
+
+    function pullRequestUrl() {
+        const pr = currentPullRequest();
+        return pr ? location.origin + pr : location.href;
+    }
+
+    // Built at click time rather than at insertion time, because the title and
+    // the diffstat can both arrive (or change) after the header renders.
+    function buildSummary(heading) {
+        const title = getPullRequestTitle(heading);
+        const changes = getLineChanges();
+        return `${changes ? `${title} ${changes}` : title}\n${pullRequestUrl()}`;
+    }
+
+    async function copyToClipboard(text) {
+        try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(text);
+                return true;
+            }
+        } catch (e) {
+            // Permission denied or a non-secure context; try the old way.
+        }
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        let copied = false;
+        try {
+            copied = document.execCommand('copy');
+        } catch (e) {
+            copied = false;
+        }
+        textarea.remove();
+        return copied;
+    }
+
+    let copyResetTimer = null;
+
+    async function onCopyClick(event) {
+        event.preventDefault();
+        event.stopPropagation();
+
+        const button = event.currentTarget;
+        const heading = findTitleHeading();
+        if (!heading) return;
+
+        const copied = await copyToClipboard(buildSummary(heading));
+        if (!copied) {
+            console.error('[ReviewHelper] Failed to copy the PR summary');
+            return;
+        }
+
+        button.innerHTML = CHECK_ICON;
+        button.classList.add('grh-copied');
+        clearTimeout(copyResetTimer);
+        copyResetTimer = setTimeout(() => {
+            button.innerHTML = COPY_ICON;
+            button.classList.remove('grh-copied');
+        }, 1500);
+    }
+
+    function ensureCopyButton() {
+        const heading = findTitleHeading();
+        if (!heading) return;
+
+        const existing = document.getElementById(COPY_BUTTON_ID);
+        if (existing) {
+            // Still in the live header: nothing to do. Otherwise the header was
+            // re-rendered underneath us and we need a fresh button.
+            if (existing.parentElement === heading) return;
+            existing.remove();
+        }
+
+        const label = 'Copy PR title, line count and link';
+        const button = document.createElement('button');
+        button.id = COPY_BUTTON_ID;
+        button.type = 'button';
+        button.title = label;
+        button.setAttribute('aria-label', label);
+        button.innerHTML = COPY_ICON;
+        button.addEventListener('click', onCopyClick);
+
+        const titleEl = heading.querySelector('.markdown-title');
+        if (titleEl) {
+            titleEl.insertAdjacentElement('afterend', button);
+        } else {
+            heading.appendChild(button);
+        }
+    }
+
+    function removeCopyButton() {
+        clearTimeout(copyResetTimer);
+        const existing = document.getElementById(COPY_BUTTON_ID);
+        if (existing) existing.remove();
+    }
+
+    let copyButtonTimer = null;
+    function scheduleCopyButton() {
+        clearTimeout(copyButtonTimer);
+        copyButtonTimer = setTimeout(ensureCopyButton, 150);
     }
 
     /* ------------------------------------------------------------------ *
@@ -389,6 +614,32 @@
             color: #fff;
         }
         #grh-close { background: none; border: none; font-size: 20px; cursor: pointer; color: #57606a; }
+
+        /* Colours follow GitHub's own theme variables so the button works in
+           light, dark and dimmed modes; the literals are only a fallback. */
+        #grh-copy {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            vertical-align: middle;
+            margin: 0 8px;
+            padding: 4px;
+            border: 0;
+            border-radius: 6px;
+            background: transparent;
+            line-height: 0;
+            cursor: pointer;
+            color: var(--fgColor-muted, var(--color-fg-muted, #59636e));
+        }
+        #grh-copy:hover {
+            color: var(--fgColor-accent, var(--color-accent-fg, #0969da));
+            background: var(--bgColor-neutral-muted, var(--color-neutral-muted, rgba(129, 139, 152, 0.12)));
+        }
+        #grh-copy.grh-copied,
+        #grh-copy.grh-copied:hover {
+            color: var(--fgColor-success, var(--color-success-fg, #1a7f37));
+            background: transparent;
+        }
     `;
 
     function injectStyle() {

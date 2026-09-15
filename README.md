@@ -8,10 +8,27 @@ Userscripts for my work at WorkTango. Install with a userscript manager such as
 
 ### GithubReviewHelper (`GithubReviewHelper.user.js`)
 
-Runs on KazooHR pull request pages (`https://github.com/KazooHR/*/pull/*`),
-activating itself on the "Files changed" diff (`/files` or `/changes`) —
-including when you reach it by clicking through GitHub's single-page
+Runs on KazooHR pull request pages (`https://github.com/KazooHR/*/pull/*`) —
+including when you reach one by clicking through GitHub's single-page
 navigation rather than loading it directly.
+
+#### Copy PR summary
+
+On every tab of a pull request, adds a copy icon next to the PR title. Clicking
+it copies a two-line summary to the clipboard:
+
+```
+S&I: send dedicated Courier templates for import outcomes (+259, -38)
+https://github.com/KazooHR/pulse-web/pull/2801
+```
+
+The link is always the canonical PR URL, so it stays clean even when you copy
+from `/files` or `/commits`. If GitHub hasn't rendered the line counts yet, the
+title and link are still copied, without the `(+x, -y)` part.
+
+#### Auto-mark files as viewed
+
+Activates on the "Files changed" diff (`/files` or `/changes`).
 
 - Adds a **Review Helper Settings** link in the bottom-right corner.
 - Clicking it opens a configuration panel with:
