@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Github Review Helper
 // @namespace    https://github.com/KazooHR
-// @version      1.4.1
+// @version      1.4.2
 // @description  Automatically mark test and generated files as viewed on KazooHR pull request reviews, and copy a PR summary to the clipboard.
 // @author       James Freeman
 // @match        https://github.com/KazooHR/*/pull/*
@@ -104,12 +104,18 @@
 
     // GitHub ships two different "Files changed" UIs:
     //  - the new React diff view: each file is a `div[...diffTargetable...]`
-    //    container, the path lives on a `[data-file-path]` element, and the
-    //    "Viewed" toggle is a `button[...MarkAsViewedButton-module...]` whose
-    //    state is reflected by `aria-pressed`.
+    //    container, the path lives on a `[data-file-path]` element or the
+    //    file-name heading, and the "Viewed" toggle is a button whose state is
+    //    reflected by `aria-pressed`.
     //  - the classic view: `[data-tagsearch-path]` / `copilot-diff-entry`
     //    containers with an `input.js-reviewed-checkbox` toggle.
     // We support both, preferring the new markup and falling back to the old.
+    //
+    // The React view's class names are generated and GitHub shortens them from
+    // time to time (`DiffFileHeader-module__file-name__abc` became
+    // `file-name__8GKEHg`, and the viewed button's own module class went away
+    // entirely), so match on the stable part of the name or on the accessible
+    // name rather than on a whole generated class.
 
     function getFileContainers() {
         const els = new Set();
@@ -143,7 +149,9 @@
         // is present for *every* rendered file, including collapsed ones that
         // omit the data-file-path button. For renames it holds "old → new"; we
         // take the last path segment (the new name).
-        const nameEl = container.querySelector('h3[class*="DiffFileHeader-module__file-name"]');
+        // `[class*="file-name"]` matches both the current `file-name__8GKEHg`
+        // and the older `DiffFileHeader-module__file-name__...`.
+        const nameEl = container.querySelector('h3[class*="file-name"]');
         if (nameEl) {
             const codes = nameEl.querySelectorAll('code');
             const text = codes.length
@@ -163,8 +171,14 @@
 
     // Returns { el, isViewed } for the per-file "Viewed" toggle, or null.
     function findViewedToggle(container) {
-        // New React UI: a button whose pressed state tracks "viewed".
-        const button = container.querySelector('button[class*="MarkAsViewedButton-module"]');
+        // New React UI: a button whose pressed state tracks "viewed". It no
+        // longer carries a class of its own, so go by its accessible name,
+        // which is "Viewed" once pressed and "Not Viewed" before that.
+        const button =
+            container.querySelector('button[class*="MarkAsViewedButton-module"]') ||
+            Array.from(container.querySelectorAll('button[aria-pressed]')).find((el) =>
+                /^(not\s+)?viewed$/i.test((el.getAttribute('aria-label') || '').trim())
+            );
         if (button) {
             return { el: button, isViewed: button.getAttribute('aria-pressed') === 'true' };
         }
