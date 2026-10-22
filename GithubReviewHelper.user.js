@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Github Review Helper
 // @namespace    https://github.com/KazooHR
-// @version      1.4.0
+// @version      1.4.1
 // @description  Automatically mark test and generated files as viewed on KazooHR pull request reviews, and copy a PR summary to the clipboard.
 // @author       James Freeman
 // @match        https://github.com/KazooHR/*/pull/*
@@ -319,11 +319,17 @@
      *
      * GitHub currently ships two pull request headers, and which one you get
      * depends on both the tab and the UI rollout:
-     *  - the React header: `h1[data-component="PH_Title"]`, with the line
-     *    counts rendered next to the diff squares.
+     *  - the React header, with the line counts rendered next to the diff
+     *    squares.
      *  - the classic header: `h1.gh-header-title` wrapping a
      *    `bdi.js-issue-title`, with the counts in `#diffstat`.
-     * Both put the title itself in a `.markdown-title` element.
+     * Both put the title itself in a `.markdown-title` element, which is what
+     * we key off: the React header's own classes and attributes are generated,
+     * and GitHub has already renamed them once (`PullRequestHeader-module__
+     * inlineTitle__czbud` and `data-component="PH_Title"` became
+     * `inlineTitle__2vo_uR` and `data-component="Heading"`), taking the button
+     * with them. `.markdown-title` is GitHub's own long-standing hook for a
+     * rendered issue/PR title, so it should outlast the next rename too.
      */
 
     const COPY_BUTTON_ID = 'grh-copy';
@@ -340,7 +346,18 @@
         '</svg>';
 
     function findTitleHeading() {
-        return document.querySelector('h1[data-component="PH_Title"], h1.gh-header-title');
+        // The classic header is unambiguous, so take it when it's there.
+        const classic = document.querySelector('h1.gh-header-title');
+        if (classic) return classic;
+
+        // Otherwise the pull request title is the first <h1> on the page
+        // holding a rendered title. Other `.markdown-title` elements do exist
+        // (the sticky header, linked PRs in the timeline), but none of those
+        // sit inside an <h1>.
+        for (const heading of document.querySelectorAll('h1')) {
+            if (heading.querySelector('.markdown-title')) return heading;
+        }
+        return null;
     }
 
     function getPullRequestTitle(heading) {
@@ -367,10 +384,21 @@
         return `(+${additions}, -${deletions})`;
     }
 
-    // The whole-PR diffstat, e.g. "(+259, -38)". Returns null when it isn't on
-    // the page — every "Files changed" row carries its own diffstat, so each
-    // lookup below is careful to find the pull request's total rather than one
-    // of those.
+    // The page header, which is the only part of the page whose diffstat is the
+    // pull request's total: in the React diff view every file row renders its
+    // own, worded identically.
+    function findPageHeader() {
+        const heading = findTitleHeading();
+        if (!heading) return null;
+        // Mind the doubled name. The heading's nearest `[class*="PageHeader"]`
+        // ancestor is the inner `PageHeader-TitleArea`, which holds the title
+        // but not the counts; `PageHeader-PageHeader` is the whole header.
+        return heading.closest('[class*="PageHeader-PageHeader"], .gh-header') ||
+            heading.parentElement;
+    }
+
+    // The whole-PR diffstat, e.g. "(+259, -38)", or null when it isn't on the
+    // page.
     function getLineChanges() {
         // Classic header: <span id="diffstat">+259 −38 ...</span>.
         const diffstat = document.querySelector('#diffstat');
@@ -383,25 +411,24 @@
             }
         }
 
-        // React header: a screen-reader summary beside the diff squares. The
-        // "Lines changed:" prefix is what distinguishes it from a per-file
-        // summary, which reads "12 changes: 8 additions & 4 deletions".
-        for (const el of document.querySelectorAll('.sr-only')) {
+        const header = findPageHeader();
+        if (!header) return null;
+
+        // React header: a screen-reader summary beside the diff squares. Only
+        // its position tells it apart from a file row's own summary — both now
+        // read "Lines changed: 8 additions & 4 deletions" (file rows used to
+        // say "12 changes: ..."), so scoping to the header is what makes this
+        // the pull request's total and not the first file's.
+        for (const el of header.querySelectorAll('.sr-only')) {
             const match = (el.textContent || '')
-                .match(/Lines changed:\s*([\d,]+)\s+additions?\s*&\s*([\d,]+)\s+deletions?/i);
+                .match(/([\d,]+)\s+additions?\s*&\s*([\d,]+)\s+deletions?/i);
             if (match) {
                 return formatChanges(match[1].replace(/,/g, ''), match[2].replace(/,/g, ''));
             }
         }
 
         // Last resort: the two coloured counts themselves, which always sit
-        // next to each other. Confined to the page header, again to keep
-        // per-file counts out.
-        const heading = findTitleHeading();
-        const header = heading &&
-            (heading.closest('[class*="PageHeader"], .gh-header') || heading.parentElement);
-        if (!header) return null;
-
+        // next to each other.
         const added = header.querySelectorAll(
             'span[class*="fgColor-success"], span[class*="color-fg-success"]'
         );
