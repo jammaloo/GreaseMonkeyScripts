@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Github Review Helper
 // @namespace    https://github.com/KazooHR
-// @version      1.4.2
+// @version      1.4.3
 // @description  Automatically mark test and generated files as viewed on KazooHR pull request reviews, and copy a PR summary to the clipboard.
 // @author       James Freeman
 // @match        https://github.com/KazooHR/*/pull/*
@@ -275,6 +275,13 @@
         return match ? match[0] : null;
     }
 
+    // Just its number, e.g. "2808".
+    function currentPullRequestNumber() {
+        const pr = currentPullRequest();
+        const match = pr && pr.match(/(\d+)$/);
+        return match ? match[1] : null;
+    }
+
     let lastUrl = null;
     let lastPullRequest = null;
 
@@ -337,13 +344,18 @@
      *    squares.
      *  - the classic header: `h1.gh-header-title` wrapping a
      *    `bdi.js-issue-title`, with the counts in `#diffstat`.
-     * Both put the title itself in a `.markdown-title` element, which is what
-     * we key off: the React header's own classes and attributes are generated,
-     * and GitHub has already renamed them once (`PullRequestHeader-module__
-     * inlineTitle__czbud` and `data-component="PH_Title"` became
-     * `inlineTitle__2vo_uR` and `data-component="Heading"`), taking the button
-     * with them. `.markdown-title` is GitHub's own long-standing hook for a
-     * rendered issue/PR title, so it should outlast the next rename too.
+     * Nothing about the React header's markup has held still: its classes and
+     * attributes are generated, and two rounds of renaming have already taken
+     * the button away with them (`PullRequestHeader-module__inlineTitle__czbud`
+     * and `data-component="PH_Title"` became `inlineTitle__2vo_uR` and
+     * `data-component="Heading"`; then the title's own `.markdown-title` -- a
+     * hand-written class we had treated as permanent -- became the generated
+     * `markdownTitle__jQX53G`).
+     *
+     * So key off the pull request itself rather than off any markup: the URL
+     * says which number we're on, and every header GitHub has shipped puts
+     * that number in the heading. Class-based lookups stay as a fast path, but
+     * nothing depends on one any more.
      */
 
     const COPY_BUTTON_ID = 'grh-copy';
@@ -364,21 +376,37 @@
         const classic = document.querySelector('h1.gh-header-title');
         if (classic) return classic;
 
-        // Otherwise the pull request title is the first <h1> on the page
-        // holding a rendered title. Other `.markdown-title` elements do exist
-        // (the sticky header, linked PRs in the timeline), but none of those
-        // sit inside an <h1>.
-        for (const heading of document.querySelectorAll('h1')) {
-            if (heading.querySelector('.markdown-title')) return heading;
+        // Otherwise, the heading that names this pull request. The classic
+        // header shows the number next to the title and the React one keeps it
+        // in a screen-reader span, so matching the number from the URL finds
+        // the right <h1> without trusting a single class name.
+        const number = currentPullRequestNumber();
+        if (number) {
+            const namesThisPullRequest = new RegExp('#' + number + '(?!\\d)');
+            const matches = Array.from(document.querySelectorAll('h1'))
+                .filter((heading) => namesThisPullRequest.test(heading.textContent || ''));
+            // Prefer the page header's own heading, in case a sticky or
+            // condensed header ever repeats the number in a heading of its own.
+            const inPageHeader = matches.find((heading) =>
+                heading.closest('[class*="PageHeader"]')
+            );
+            if (inPageHeader) return inPageHeader;
+            if (matches.length) return matches[0];
         }
-        return null;
+
+        // Last resort, for a heading that somehow omits the number: the page
+        // header's own <h1>.
+        return document.querySelector('[class*="PageHeader"] h1');
     }
 
     function getPullRequestTitle(heading) {
-        const titleEl = heading.querySelector('.markdown-title');
+        // `markdownTitle` is the current generated class, `markdown-title` the
+        // hand-written one it replaced.
+        const titleEl = heading.querySelector('[class*="markdownTitle"], [class*="markdown-title"]');
         if (titleEl) return titleEl.textContent.trim().replace(/\s+/g, ' ');
-        // Fallback: the heading itself, minus the screen-reader text, our own
-        // button, and the trailing "#1234".
+        // Fallback, and the thing that actually makes a rename survivable: the
+        // heading itself, minus the screen-reader text, our own button, and the
+        // trailing "#1234".
         const clone = heading.cloneNode(true);
         clone.querySelectorAll('.sr-only, svg, button').forEach((el) => el.remove());
         return clone.textContent.replace(/#\d+\s*$/, '').trim().replace(/\s+/g, ' ');
